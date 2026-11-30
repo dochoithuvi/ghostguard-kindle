@@ -1,0 +1,28 @@
+name: Publish IntentShield 1.2.3 Stable
+on:
+  push:
+    branches: [main]
+    paths: ['packages/intentshield/releases/1.2.3/**', '.github/workflows/publish-intentshield-1.2.3.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: publish-intentshield-1.2.3
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Install Lua runtime and filesystem module
+        run: sudo apt-get update -qq && sudo apt-get install -y lua5.4 lua-filesystem
+      - name: Verify persistence, touch recovery, export and signed OTA
+        run: python3 packages/intentshield/releases/1.2.3/verify_release.py
+      - name: Publish Stable and signed OTA feed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          cd packages/intentshield/releases/1.2.3
+          gh release create intentshield-v1.2.3 DCPRO_IntentShield_OneClick_Install.sh DCPRO_IntentShield_1.2.3_Stable_OneClick.zip IntentShield_UPDATE.manifest IntentShield_UPDATE.sig IntentShield_UPDATE.zip SHA256SUMS README.md test_persistence.lua --target "$GITHUB_SHA" --title "DCPRO IntentShield™ 1.2.3 Stable — Shield Persistence" --notes-file README.md --latest
+          gh release view intentshield-v1.2.3 --json tagName,isDraft,isPrerelease,url,assets

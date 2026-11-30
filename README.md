@@ -1,4 +1,4 @@
-# DCPRO IntentShield™ 1.2.2 Stable — Local Diagnostics
+# DCPRO IntentShield™ 1.2.3 Stable — Shield Persistence
 
 **YOUR INTENT. YOUR CONTROL.** Developed by Dochoithuvi.
 
@@ -6,7 +6,15 @@ IntentShield filters unintended touchscreen contacts in KOReader + ZenOS on supp
 
 [Download OneClick](https://github.com/dochoithuvi/ghostguard-kindle/releases/latest/download/DCPRO_IntentShield_OneClick_Install.sh) · [All releases](https://github.com/dochoithuvi/ghostguard-kindle/releases)
 
-## What's new in 1.2.2
+## What's new in 1.2.3
+
+- Global Shield no longer stops solely because diagnostic logs cannot be opened, written or flushed. The failure is recorded in KOReader diagnostics if available; log export may be incomplete.
+- Explicit stop reasons in status and reports: USB rescue, invalid license, screen geometry, UI hook conflict, raw-hook replacement and unexpected faults. Hard faults stop protection and show a warning; user stop and rescue are always respected.
+- Recover a replaced UI hook at most three times per session without resetting raw contacts or replaying queued actions. Old wrappers become inert. Do not re-register an unknown raw hook or forcibly replace a foreign native detector hook. Persistent conflicts require a KOReader restart. A replacement can briefly interrupt protection before the two-second monitor detects it.
+- For Basic 2022 continuous Auto Resume sessions only, temporary incompatible geometry or a refused resume may retry at 5, 10 and 20 seconds, requiring a read-only verified idle Goodix snapshot, valid license, intact raw hook and supported screen. Active/unknown contact state is never reset. Repeated suspend cancels scheduled work but preserves the continuous wake intent. Trial protection never becomes continuous automatically.
+- 14 mocked persistence scenarios and regression checks; physical device behavior of 1.2.3 has not yet been confirmed.
+
+## Local Diagnostics (retained from 1.2.2)
 
 - **Diagnostics & Reports > Export Diagnostic Report (ZIP)** creates a local, sanitized ZIP in `documents/DCPRO_Reports/`. A background subprocess runs only on request; there is no cloud upload, Wi-Fi requirement, or periodic collection task.
 - Export includes the latest eight recognized session log tails (up to 128 KiB per file), contact decision counts, recovery/inhibition events, timing metrics and a categorized KOReader crash-log timeline (up to 128 KiB). No raw crash text, book names, license files, serial numbers, credentials or touch coordinates are included. Unknown records are omitted or categorized as OTHER; partial records are omitted. Reports contain timestamps and model, and are not exhaustive raw logs. Active logs may not yet be flushed.
@@ -22,9 +30,9 @@ IntentShield filters unintended touchscreen contacts in KOReader + ZenOS on supp
 
 ## Install and update
 
-- From 1.2.0 Stable or later with the production Smart Update hook: connect Wi-Fi, choose IntentShield > Software Update > Check for Update, confirm Update now and restart KOReader when prompted. Version sequence 12210. The signed package keeps the fixed 23-file layout, original protected filter/license files and production RSA key. OTA updates IntentShield only; it does not install external plugins. No reboot or USB is needed for a compatible update.
+- From 1.2.0 Stable or later with the production Smart Update hook: connect Wi-Fi, choose IntentShield > Software Update > Check for Update, confirm Update now and restart KOReader when prompted. Version sequence 12310. The signed package keeps the fixed 23-file layout, original protected filter/license files and production RSA key. OTA updates IntentShield only; it does not install external plugins. No reboot or USB is needed for a compatible update.
 - For older releases or a missing/incompatible updater hook: back up books/settings, stop ZenFM, disable Auto Boot and fully exit KOReader. Run the current OneClick SH from documents using root SH Integration. Open KOReader manually afterwards. Existing valid licenses and external plugin preferences are retained. Fresh installation requires Wi-Fi for missing dependencies; KPM if KOReader is absent. OneClick includes the existing ZenFM and Kindle Virtual Library installation paths and navigation setup.
-- Basic 2022 (KindleBasic4) tested by owner on 1.2.1 RC1. Basic 2024 was tested with earlier versions; Basic 2019/Paperwhite 4 experimental. Native isolation and read-only Goodix Recovery V2 are Basic 2022 only. Requires compatible KOReader 2026.03+ and ZenOS 4.3+; fresh install uses verified ZenOS 4.3.2. Local export is new in 1.2.2; physical device testing and ZenFM retrieval have not yet been confirmed. Persistent physical ghost touch may still block gestures.
+- Basic 2022 (KindleBasic4) tested by owner on 1.2.1 RC1. Basic 2024 was tested with earlier versions; Basic 2019/Paperwhite 4 experimental. Native isolation and read-only Goodix Recovery V2 are Basic 2022 only. Requires compatible KOReader 2026.03+ and ZenOS 4.3+; fresh install uses verified ZenOS 4.3.2. The owner confirmed Local Export and ZenFM retrieval on 1.2.2. The 1.2.3 persistence patch has not yet been tested on a physical device. Persistent physical ghost touch may still block gestures.
 
 ## Gesture guide
 
