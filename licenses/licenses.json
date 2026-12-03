@@ -1,7 +1,7 @@
 {
   "registry_format": 1,
   "product": "DCPRO GhostGuard",
-  "generated_at": "2026-11-30T09:50:52Z",
+  "generated_at": "2026-12-03T11:59:52Z",
   "key_id": "ghostguard-prod-2026-08",
   "sig_alg": "RSA-SHA256",
   "entries": [
@@ -225,17 +225,6 @@
       "status": "active"
     },
     {
-      "serial_hash": "4be1cb63164f0ec57fd15f48cbfbe2ada97644fb5e58360d86307078b409b5ca",
-      "license_id": "DCPRO-20261128-130CH6",
-      "issued_at": "2026-11-28",
-      "expire": "2026-12-31",
-      "features": [
-        "ghostguard",
-        "ultimate"
-      ],
-      "status": "active"
-    },
-    {
       "serial_hash": "556fd0716a70bd98e3da5093d45479525a2c883a48b85552073683690a0e3af8",
       "license_id": "DCPRO-20260814-5602JG",
       "issued_at": "2026-08-14",
@@ -382,6 +371,17 @@
       "serial_hash": "74fcebf6054b6749ef485dcaa8fb1551e7ad9afba3ae5033b51d18b072572346",
       "license_id": "DCPRO-20260803-350774",
       "issued_at": "2026-08-03",
+      "expire": "2026-12-31",
+      "features": [
+        "ghostguard",
+        "ultimate"
+      ],
+      "status": "active"
+    },
+    {
+      "serial_hash": "7669385f92ba95105fb08d573d13aec9cbbed1624f1f7f43ddba0a223d2cb024",
+      "license_id": "DCPRO-20261126-35004E",
+      "issued_at": "2026-11-26",
       "expire": "2026-12-31",
       "features": [
         "ghostguard",
@@ -674,17 +674,6 @@
       "status": "active"
     },
     {
-      "serial_hash": "d1f6045210b19e68e19b1454ef534863b984f0169d73605ffa7c6a9dab69642c",
-      "license_id": "DCPRO-20261128-130CH6",
-      "issued_at": "2026-11-28",
-      "expire": "2026-12-31",
-      "features": [
-        "ghostguard",
-        "ultimate"
-      ],
-      "status": "active"
-    },
-    {
       "serial_hash": "d6802970cb2dbc51691158d6adffa11ef62ce3d285c98845eab8914eb168abd6",
       "license_id": "DCPRO-20260914-4500KC",
       "issued_at": "2026-09-14",
@@ -753,17 +742,6 @@
       "serial_hash": "e139d612d431cd59a1362c08488ca5a532700ad1aee9e4a010820b4a037e4795",
       "license_id": "DCPRO-20260803-4706U0",
       "issued_at": "2026-08-03",
-      "expire": "2026-12-31",
-      "features": [
-        "ghostguard",
-        "ultimate"
-      ],
-      "status": "active"
-    },
-    {
-      "serial_hash": "e2771d1f519144e6d0c1d664ef658492b1d38badc0b797c2e3cfbe2537d1e783",
-      "license_id": "DCPRO-20261130-460228",
-      "issued_at": "2026-11-30",
       "expire": "2026-12-31",
       "features": [
         "ghostguard",
