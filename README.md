@@ -6,6 +6,8 @@ IntentShield filters unintended touchscreen contacts in KOReader + ZenOS on supp
 
 [Download OneClick](https://github.com/dochoithuvi/ghostguard-kindle/releases/latest/download/DCPRO_IntentShield_OneClick_Install.sh) · [All releases](https://github.com/dochoithuvi/ghostguard-kindle/releases)
 
+**KPM distribution:** [Install or upgrade without USB (KPM)](packages/intentshield/kpm/README.md). Use the KPM v2 repository; Smart Update and OneClick remain available.
+
 ## What's new in 1.2.3
 
 - Global Shield no longer stops solely because diagnostic logs cannot be opened, written or flushed. The failure is recorded in KOReader diagnostics if available; log export may be incomplete.
