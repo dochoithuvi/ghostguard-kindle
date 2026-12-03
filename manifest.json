@@ -1,7 +1,58 @@
 {
-  "manifest_version": 1,
+  "manifest_version": 2,
   "id": "dochoithuvi-ghostguard",
   "name": "Do Choi Thu Vi Kindle Tools Repository",
-  "description": "KPM channel for remaining Kindle tools. Legacy GhostGuard packages are retired; DCPRO IntentShield is distributed via GitHub Releases.",
-  "packages": {}
+  "description": "KPM channel for DCPRO IntentShield and Kindle tools. Legacy GhostGuard packages are retired.",
+  "packages": {
+    "kindleforge": {
+      "name": "KindleForge",
+      "author": "Penguins184 / KindleTweaks",
+      "description": "KindleForge upstream 4.1.0 with KPM integration revision 4.1.1; installs the official release bundle and preserves in-app Update KForge compatibility.",
+      "artifacts": [
+        {
+          "url": "packages/kindleforge/artifacts/kindleforge_4.1.1_kindle5-kindlepw2-kindlehf.kpkg",
+          "version": [
+            4,
+            1,
+            1
+          ],
+          "dependencies": [],
+          "supported_platforms": [
+            "kindle5",
+            "kindlepw2",
+            "kindlehf"
+          ]
+        }
+      ]
+    },
+    "intentshield": {
+      "name": "DCPRO IntentShield",
+      "author": "Dochoithuvi",
+      "description": "Official DCPRO IntentShield full OneClick installer for supported jailbroken Kindle models. KOReader, ZenOS, ZenFM and Kindle Library; existing valid license required for protection.",
+      "artifacts": [
+        {
+          "url": "packages/intentshield/kpm/artifacts/intentshield_1.2.3_kindlepw2-kindlehf.kpkg",
+          "version": [
+            1,
+            2,
+            3
+          ],
+          "dependencies": [
+            {
+              "id": "koreader",
+              "min": [
+                2026,
+                3,
+                0
+              ]
+            }
+          ],
+          "supported_platforms": [
+            "kindlepw2",
+            "kindlehf"
+          ]
+        }
+      ]
+    }
+  }
 }

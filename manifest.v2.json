@@ -2,7 +2,7 @@
   "manifest_version": 2,
   "id": "dochoithuvi-ghostguard",
   "name": "Do Choi Thu Vi Kindle Tools Repository",
-  "description": "KPM channel for remaining Kindle tools. Legacy GhostGuard packages are retired; DCPRO IntentShield is distributed via GitHub Releases.",
+  "description": "KPM channel for DCPRO IntentShield and Kindle tools. Legacy GhostGuard packages are retired.",
   "packages": {
     "kindleforge": {
       "name": "KindleForge",
@@ -19,6 +19,35 @@
           "dependencies": [],
           "supported_platforms": [
             "kindle5",
+            "kindlepw2",
+            "kindlehf"
+          ]
+        }
+      ]
+    },
+    "intentshield": {
+      "name": "DCPRO IntentShield",
+      "author": "Dochoithuvi",
+      "description": "Official DCPRO IntentShield full OneClick installer for supported jailbroken Kindle models. KOReader, ZenOS, ZenFM and Kindle Library; existing valid license required for protection.",
+      "artifacts": [
+        {
+          "url": "packages/intentshield/kpm/artifacts/intentshield_1.2.3_kindlepw2-kindlehf.kpkg",
+          "version": [
+            1,
+            2,
+            3
+          ],
+          "dependencies": [
+            {
+              "id": "koreader",
+              "min": [
+                2026,
+                3,
+                0
+              ]
+            }
+          ],
+          "supported_platforms": [
             "kindlepw2",
             "kindlehf"
           ]
