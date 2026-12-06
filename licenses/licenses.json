@@ -1,7 +1,7 @@
 {
   "registry_format": 1,
   "product": "DCPRO GhostGuard",
-  "generated_at": "2026-12-06T13:49:07Z",
+  "generated_at": "2026-12-06T14:01:31Z",
   "key_id": "ghostguard-prod-2026-08",
   "sig_alg": "RSA-SHA256",
   "entries": [
@@ -79,6 +79,16 @@
       "features": [
         "kobo",
         "ultimate"
+      ],
+      "status": "active"
+    },
+    {
+      "serial_hash": "260ea838f90d796124bd89daf208c39069ddeef9f731b61ca11a827a2c93e9ff",
+      "license_id": "DCPRO-20261206-9504MF",
+      "issued_at": "2026-12-06",
+      "expire": "2026-12-31",
+      "features": [
+        "ghostguard"
       ],
       "status": "active"
     },
