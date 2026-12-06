@@ -1,7 +1,7 @@
 {
   "registry_format": 1,
   "product": "DCPRO GhostGuard",
-  "generated_at": "2026-12-04T01:42:36Z",
+  "generated_at": "2026-12-06T13:49:07Z",
   "key_id": "ghostguard-prod-2026-08",
   "sig_alg": "RSA-SHA256",
   "entries": [
@@ -470,6 +470,17 @@
       "serial_hash": "9d85c6e8aec4f51a176782ac436bbc78c93369f1a7f4393b15b39c87fd4f8fe5",
       "license_id": "DCPRO-20260910-4500WX",
       "issued_at": "2026-09-10",
+      "expire": "2026-12-31",
+      "features": [
+        "ghostguard",
+        "ultimate"
+      ],
+      "status": "active"
+    },
+    {
+      "serial_hash": "a43abb8eafb4a275bbff2f206d2cf5c9de5024c80e6ac9dc484a2decdba264c8",
+      "license_id": "DCPRO-20261206-130CXT",
+      "issued_at": "2026-12-06",
       "expire": "2026-12-31",
       "features": [
         "ghostguard",
