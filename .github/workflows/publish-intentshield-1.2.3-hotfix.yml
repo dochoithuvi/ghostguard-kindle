@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/publish-intentshield-1.2.3-hotfix.yml'
       - 'packages/intentshield/hotfix/1.2.3/**'
+      - 'scripts/test_intentshield_installer.py'
   workflow_dispatch:
 permissions:
   contents: write
@@ -19,7 +20,7 @@ jobs:
       - name: Verify installer and stage assets
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y busybox
+          sudo apt-get install -y busybox luajit
           python3 - <<'PY'
           import pathlib, subprocess, zipfile, hashlib, json, tempfile, base64, io
           p=pathlib.Path('packages/intentshield/hotfix/1.2.3/DCPRO_IntentShield_OneClick_Install.sh')
@@ -31,7 +32,7 @@ jobs:
           assert zipfile.ZipFile(io.BytesIO(base64.b64decode(payload))).testzip() is None
           assert b'n.show_tabs.kindle=true' not in h
           assert b'requires ZenOS 4.3.2 for fresh' not in h
-          assert b'install_kindle_library\n' in h
+          assert b'if (install_kindle_library); then' in h
           subprocess.run(['sh','-n'],input=h,check=True)
           subprocess.run(['busybox','sh','-n'],input=h,check=True)
           func=h.split(b'parse_release(){',1)[1].split(b'\nzen_version(){',1)[0]
@@ -49,8 +50,8 @@ jobs:
           out=pathlib.Path('hotfix-dist');out.mkdir()
           sh=out/p.name;sh.write_bytes(p.read_bytes())
           readme=out/'README.md'
-          readme.write_text('# IntentShield 1.2.3 installer hotfix.1\n\nInstaller-only pre-release based on 1.2.3 Stable. Latest ZenOS stable discovery with verified SHA256 and fallback to 4.4.1 when API transport fails. Fresh KOReader installation through KPM is checked against latest stable. Kindle Library extension is retained but no longer pinned. Existing user settings and signed OTA payload are preserved. Physical Kindle testing pending. Back up settings, exit KOReader, enable Wi-Fi, then run SH via root SH Integration. No signed OTA assets are replaced.\n')
-          archive=out/'DCPRO_IntentShield_1.2.3_Hotfix1_OneClick.zip'
+          readme.write_bytes(pathlib.Path('packages/intentshield/hotfix/1.2.3/README.md').read_bytes())
+          archive=out/'DCPRO_IntentShield_1.2.3_Hotfix2_OneClick.zip'
           with zipfile.ZipFile(archive,'w',zipfile.ZIP_DEFLATED) as z:
               z.write(sh,sh.name);z.write(readme,readme.name)
           with zipfile.ZipFile(archive) as z:
@@ -58,11 +59,13 @@ jobs:
           (out/'SHA256SUMS').write_text(''.join(hashlib.sha256(f.read_bytes()).hexdigest()+'  '+f.name+'\n' for f in (sh,archive,readme)))
           print('PASS: shell syntax, embedded payload, parser regression, archive')
           PY
+      - name: Run the whole installer in a fake Kindle
+        run: python3 scripts/test_intentshield_installer.py packages/intentshield/hotfix/1.2.3/DCPRO_IntentShield_OneClick_Install.sh "$RUNNER_TEMP/fixtures"
       - name: Publish separate non-latest prerelease
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
           cd hotfix-dist
-          gh release create intentshield-v1.2.3-hotfix.1 DCPRO_IntentShield_OneClick_Install.sh DCPRO_IntentShield_1.2.3_Hotfix1_OneClick.zip SHA256SUMS README.md --target "$GITHUB_SHA" --title "DCPRO IntentShield 1.2.3 — Installer Hotfix 1" --notes-file README.md --prerelease --latest=false
-          gh release view intentshield-v1.2.3-hotfix.1 --json tagName,isDraft,isPrerelease,url,assets
+          gh release create intentshield-v1.2.3-hotfix.2 DCPRO_IntentShield_OneClick_Install.sh DCPRO_IntentShield_1.2.3_Hotfix2_OneClick.zip SHA256SUMS README.md --target "$GITHUB_SHA" --title "DCPRO IntentShield 1.2.3 — Installer Hotfix 2" --notes-file README.md --prerelease --latest=false
+          gh release view intentshield-v1.2.3-hotfix.2 --json tagName,isDraft,isPrerelease,url,assets
