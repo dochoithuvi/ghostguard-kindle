@@ -31,11 +31,11 @@
       "description": "Official DCPRO IntentShield full OneClick installer for supported jailbroken Kindle models. KOReader, ZenOS, ZenFM and Kindle Library; existing valid license required for protection.",
       "artifacts": [
         {
-          "url": "packages/intentshield/kpm/artifacts/intentshield_1.2.3_kindlepw2-kindlehf.kpkg",
+          "url": "packages/intentshield/kpm/artifacts/intentshield_1.2.4_kindlepw2-kindlehf.kpkg",
           "version": [
             1,
             2,
-            3
+            4
           ],
           "dependencies": [
             {
