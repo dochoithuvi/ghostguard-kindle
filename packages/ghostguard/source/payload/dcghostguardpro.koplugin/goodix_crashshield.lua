@@ -18,6 +18,8 @@ local CrashShield = {}
 
 local EV_SYN = 0
 local SYN_REPORT = 0
+local SYN_DROPPED = 3
+local FAULT_FILE_INTERVAL_SECONDS = 30
 
 local function now_us()
     return os.time() * 1000000
@@ -122,13 +124,26 @@ function CrashShield.install(GhostGuard)
     -- present. This remains active after Protect's circuit breaker falls back to
     -- Observe-Only, which is exactly where the previous MTGuard5 guard stopped.
     function GhostGuard:guardMalformedMtFrame(input, event)
-        if tonumber(event and event.type) ~= EV_SYN or tonumber(event and event.code) ~= SYN_REPORT then
-            return 0
-        end
+        if tonumber(event and event.type) ~= EV_SYN then return 0 end
+        if tonumber(event.code) == SYN_DROPPED then self._sync_lost = true end
+        if tonumber(event.code) ~= SYN_REPORT then return 0 end
         if not input or type(input.MTSlots) ~= "table" then return 0 end
 
         local detector = input.gesture_detector
         if not detector or type(detector.getContact) ~= "function" then return 0 end
+
+        -- The kernel's event queue overflowed (KOReader was busy while ghosts kept
+        -- coming). Lifts may be lost, and KOReader would keep those contacts down
+        -- forever. Forget them all and discard this partial frame.
+        if self._sync_lost then
+            self._sync_lost = false
+            for i = #input.MTSlots, 1, -1 do input.MTSlots[i] = nil end
+            local stale = {}
+            for _, contact in pairs(detector.active_contacts or {}) do stale[#stale + 1] = contact end
+            for _, contact in ipairs(stale) do pcall(detector.dropContact, detector, contact) end
+            log_action(self, "SYNC_LOST_RESET", "contacts=" .. #stale, nil, -1)
+            return 0
+        end
 
         -- First clean any stale/corrupt contact even when its slot did not emit
         -- an event in the current frame. This prevents a new buddy contact from
@@ -203,17 +218,28 @@ function CrashShield.install(GhostGuard)
             pcall(self.session.writeAction, self.session,
                 { timestamp_us = now_us(), frame = -1, slot = -1, score = 0 },
                 "FAIL_OPEN_RUNTIME_FAULT", self.last_error)
-            pcall(self.session.flush, self.session)
         end
 
-        pcall(self.storage.writeAtomic, self.storage,
-            self.config.data_dir .. "/RUNTIME_FAULT.txt",
-            "DCPRO_GHOSTGUARD_RUNTIME_FAULT_V2\nUTC=" .. os.date("!%Y-%m-%dT%H:%M:%SZ") ..
-            "\nSTAGE=" .. tostring(stage or "unknown") ..
-            "\nRECOVERED_BY_TOUCH_SHIELD=" .. (stage == "KOReader_HANDLE_TOUCH" and "YES" or "NO") ..
-            "\nDETAIL=" .. detail .. "\n")
+        -- A storm can raise the same parser fault many times per second; one
+        -- report per interval is enough and keeps the UI thread off the flash.
+        local wall = os.time()
+        local since = wall - (self._fault_file_wall or -math.huge)
+        if since >= 0 and since < FAULT_FILE_INTERVAL_SECONDS and self._fault_file_stage == stage then
+            self._fault_file_skipped = (self._fault_file_skipped or 0) + 1
+        else
+            self._fault_file_wall, self._fault_file_stage = wall, stage
+            if self.session then pcall(self.session.flush, self.session) end
+            pcall(self.storage.writeAtomic, self.storage,
+                self.config.data_dir .. "/RUNTIME_FAULT.txt",
+                "DCPRO_GHOSTGUARD_RUNTIME_FAULT_V2\nUTC=" .. os.date("!%Y-%m-%dT%H:%M:%SZ") ..
+                "\nSTAGE=" .. tostring(stage or "unknown") ..
+                "\nRECOVERED_BY_TOUCH_SHIELD=" .. (stage == "KOReader_HANDLE_TOUCH" and "YES" or "NO") ..
+                "\nREPEATS_NOT_WRITTEN=" .. tostring(self._fault_file_skipped or 0) ..
+                "\nDETAIL=" .. detail .. "\n")
+        end
 
         if stage == "KOReader_HANDLE_TOUCH" then
+            if type(self.scheduleFaultRearm) == "function" then self:scheduleFaultRearm() end
             self.protect_stats.touch_shield_catches =
                 (self.protect_stats.touch_shield_catches or 0) + 1
             reset_gesture_state(self, self.input, detail)

@@ -70,9 +70,18 @@ local function ratio(n, d)
     return (tonumber(n) or 0) / math.max(1, tonumber(d) or 0)
 end
 
+local CHANGES_LOG_MAX_BYTES = 262144
+
 local function append_line(path, text)
     local f = io.open(path, "ab")
     if not f then return false end
+    if (f:seek("end") or 0) > CHANGES_LOG_MAX_BYTES then
+        f:close()
+        os.remove(path .. ".old")
+        os.rename(path, path .. ".old")
+        f = io.open(path, "ab")
+        if not f then return false end
+    end
     f:write(tostring(text or ""), "\n")
     f:flush()
     f:close()
@@ -295,9 +304,11 @@ function Adaptive:save(force)
     if not force then
         local n = math.max(1, tonumber(self.config.adaptive_checkpoint_samples) or 8)
         local seconds = math.max(30, tonumber(self.config.adaptive_checkpoint_seconds) or 120)
-        if self.accepted_since_save < n and os.time() - self.last_save_wall < seconds then
-            return true
-        end
+        -- Either condition used to trigger a save, so a storm rewrote this file
+        -- several times a second on the UI thread. Time is now the floor.
+        local elapsed = os.time() - self.last_save_wall
+        if elapsed >= 0 and (elapsed < seconds or self.accepted_since_save == 0) then return true end
+        if elapsed >= 0 and self.accepted_since_save < n and elapsed < seconds * 4 then return true end
     end
     local ok = write(self.storage, self.path, self:serialize())
     if ok then
@@ -418,6 +429,10 @@ function Adaptive:promoteReady()
     local profiles = self.guard.profiles
     local approved = profiles and profiles.approved
     if not approved or approved.ready ~= true then return 0 end
+    -- Runs for every strong sample but rewrites the profile and its reports.
+    local since = os.time() - (self.last_promotion_wall or 0)
+    if since >= 0 and since < (tonumber(self.config.adaptive_promotion_interval_seconds) or 0) then return 0 end
+    self.last_promotion_wall = os.time()
 
     local min_count = tonumber(self.config.adaptive_promotion_min_cluster) or 6
     local min_conf = tonumber(self.config.adaptive_promotion_min_confidence) or 0.72
@@ -434,7 +449,7 @@ function Adaptive:promoteReady()
         staged.clusters[#staged.clusters + 1] = copy_cluster(cluster)
     end
 
-    local promoted, keep, promoted_details = 0, {}, {}
+    local promoted, keep, promoted_details, area_full = 0, {}, {}, false
     for _, cluster in ipairs(self.clusters) do
         cluster.confidence = self:confidence(cluster)
         local age = math.max(0,
@@ -453,8 +468,19 @@ function Adaptive:promoteReady()
         local normal_ok = (tonumber(cluster.count) or 0) >= min_count
             and (tonumber(cluster.confidence) or 0) >= min_conf and repeat_ok
 
-        if not already and #staged.clusters < max_clusters and (normal_ok or fast_ok) then
-            local copied = copy_cluster(cluster)
+        local copied = nil
+        if not already and not area_full and #staged.clusters < max_clusters and (normal_ok or fast_ok) then
+            copied = copy_cluster(cluster)
+            -- Severe ghosting hits everywhere. Learning all of it would mark the
+            -- whole page as a ghost zone and start blocking the reader instead.
+            staged.clusters[#staged.clusters + 1] = copied
+            if type(profiles.coverage) == "function"
+                and profiles:coverage(staged.clusters) > (tonumber(self.config.profile_max_coverage) or 1) then
+                copied, area_full = nil, true
+            end
+            staged.clusters[#staged.clusters] = nil
+        end
+        if copied then
             copied._promotion_mode = fast_ok and "FAST_STRONG" or "NORMAL"
             copied.confidence = self:confidence(copied)
             staged.clusters[#staged.clusters + 1] = copied
@@ -511,8 +537,10 @@ function Adaptive:promoteReady()
     return promoted
 end
 
-function Adaptive:pruneCandidates()
-    local max_candidates = tonumber(self.config.adaptive_max_candidate_clusters) or 32
+function Adaptive:pruneCandidates(reserve)
+    -- Make room before adding: pruning afterwards evicted the newcomer itself,
+    -- so once the list was full no new region could ever gather evidence.
+    local max_candidates = (tonumber(self.config.adaptive_max_candidate_clusters) or 32) - (reserve or 0)
     if #self.clusters <= max_candidates then return end
     table.sort(self.clusters, function(a, b)
         local sa = (tonumber(a.confidence) or self:confidence(a)) + math.min(0.20, (tonumber(a.count) or 0) * 0.01)
@@ -533,6 +561,7 @@ function Adaptive:observeSample(sample, decision, source)
 
     local cluster = self:findCluster(sample)
     local created_new_cluster = false
+    if not cluster then self:pruneCandidates(1) end
     if not cluster then
         created_new_cluster = true
         cluster = {
@@ -549,7 +578,9 @@ function Adaptive:observeSample(sample, decision, source)
         self.clusters[#self.clusters + 1] = cluster
     end
     self:updateCluster(cluster, sample, source or "KOREADER")
-    if created_new_cluster then
+    local since_watch = os.time() - (self.last_watch_log_wall or 0)
+    if created_new_cluster and (since_watch >= 10 or since_watch < 0) then
+        self.last_watch_log_wall = os.time()
         self:appendChange("NEW_REGION_WATCH",
             "x=" .. tostring(sample.x or "") .. ";y=" .. tostring(sample.y or "")
             .. ";score=" .. tostring(sample.base_score or 0)

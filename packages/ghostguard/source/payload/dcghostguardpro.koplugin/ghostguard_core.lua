@@ -161,11 +161,16 @@ function GhostGuard:customerProgressText()
     return self.profiles:progressText()
 end
 function GhostGuard:probationRemaining()
-    local raw = self.storage:readFile(self.config.probation_marker)
-    return math.max(0, tonumber(raw and raw:match("(%d+)") or "0") or 0)
+    -- Cached: this is asked for every blocked contact.
+    if self._probation_remaining == nil then
+        local raw = self.storage:readFile(self.config.probation_marker)
+        self._probation_remaining = math.max(0, tonumber(raw and raw:match("(%d+)") or "0") or 0)
+    end
+    return self._probation_remaining
 end
 function GhostGuard:setProbationRemaining(value)
     value = math.max(0, math.floor(tonumber(value) or 0))
+    self._probation_remaining = value
     if value == 0 then
         self.storage:removeExact(self.config.probation_marker)
         return true
@@ -383,10 +388,25 @@ function GhostGuard:ensureProtectWrapper()
         local original = active_bridge and active_bridge.original_handle_touch or bridge.original_handle_touch
         if type(original) ~= "function" then return {} end
 
-        -- IMPORTANT: KOReader must consume the complete raw frame first.
-        -- GhostGuard only suppresses the already-built gesture result afterwards.
-        -- The previous order skipped SYN_REPORT before KOReader saw it, leaving
-        -- GestureDetector with an incomplete contact and eventually crashing.
+        -- IMPORTANT: KOReader must always receive SYN_REPORT itself. Skipping it
+        -- left GestureDetector with an incomplete contact and eventually crashed.
+        -- Ghost contacts are retired through GestureDetector:dropContact() before
+        -- the frame is parsed, so other fingers in the same frame are unaffected
+        -- and never get paired with (and voided by) a ghost.
+        local decision, retired = nil, false
+        if owner and owner.running and owner.protect_enabled
+            and tonumber(event.type) == EV_SYN and tonumber(event.code) == SYN_REPORT then
+            decision = owner:takeFrameDecision()
+            local retire_ok, retire_result = xpcall(function()
+                return owner:retireGhostContacts(this, decision)
+            end, debug.traceback)
+            if retire_ok then retired = retire_result == true
+            else
+                pcall(owner.recordRuntimeFault, owner, "RETIRE_CONTACT", retire_result)
+                decision = nil
+            end
+        end
+
         local original_ok, result = xpcall(function()
             return original(this, event)
         end, debug.traceback)
@@ -399,7 +419,6 @@ function GhostGuard:ensureProtectWrapper()
         end
 
         if owner and owner.running and owner.protect_enabled then
-            local decision = owner:takeFrameDecision()
             if decision then
                 local apply_ok, apply_err = xpcall(function()
                     owner:applyProtectionDecision(this, decision)
@@ -408,7 +427,8 @@ function GhostGuard:ensureProtectWrapper()
                     pcall(owner.recordRuntimeFault, owner, "PROTECT_DECISION", apply_err)
                     return result
                 end
-                return {}
+                -- Whole-frame suppression only where contacts can't be retired.
+                if not retired then return {} end
             end
         end
         return result
@@ -419,12 +439,118 @@ function GhostGuard:ensureProtectWrapper()
     return true
 end
 
+local function remove_frame_slot(input, slot)
+    for i = #input.MTSlots, 1, -1 do
+        if input.MTSlots[i] and tonumber(input.MTSlots[i].slot) == slot then
+            table.remove(input.MTSlots, i)
+        end
+    end
+end
+
+-- Remove this frame's ghost contacts, and contacts found to be stuck, from
+-- KOReader's gesture state. Returns true when the decision was fully handled.
+function GhostGuard:retireGhostContacts(input, decision)
+    local detector = input and input.gesture_detector
+    if not detector or type(input.MTSlots) ~= "table"
+        or type(detector.getContact) ~= "function"
+        or type(detector.dropContact) ~= "function" then return false end
+
+    self.muted_slots = self.muted_slots or {}
+    local observer = self.observer
+    for slot in pairs(observer and observer.slots or {}) do
+        if observer:isStuck(slot) and not self.muted_slots[slot] then
+            self.muted_slots[slot] = true
+            local contact = detector:getContact(slot)
+            if contact then detector:dropContact(contact) end
+            if self.session then
+                self.session:writeAction({ slot = slot }, "RETIRE_STUCK_CONTACT", "motionless while another contact landed")
+            end
+        end
+    end
+    -- A muted slot stays invisible until its contact ends or is replaced.
+    for slot in pairs(self.muted_slots) do
+        local stuck = observer and observer:isStuck(slot)
+        local data = type(input.ev_slots) == "table" and input.ev_slots[slot] or nil
+        if stuck or (data and tonumber(data.id) == -1) then remove_frame_slot(input, slot) end
+        if not stuck then self.muted_slots[slot] = nil end
+    end
+
+    -- A lifted contact may still be waiting for its double-tap timer. Remember
+    -- its state in case the next landing on this slot turns out to be a ghost.
+    for _, tev in ipairs(input.MTSlots) do
+        local contact = detector:getContact(tev.slot)
+        if contact and contact.pending_double_tap_timer and contact.down == false then
+            contact._dcpro_waiting_state = contact.state
+        end
+    end
+
+    if not decision then return true end
+    for _, drop in ipairs(decision.drops or { decision }) do
+        local contact = detector:getContact(drop.slot)
+        if contact and contact.pending_double_tap_timer and contact._dcpro_waiting_state then
+            -- This slot still owes KOReader an earlier, genuine tap whose
+            -- double-tap timer is running. Undo only the ghost's landing.
+            contact.down, contact.state = false, contact._dcpro_waiting_state
+        elseif contact then
+            detector:dropContact(contact)
+        end
+        remove_frame_slot(input, drop.slot)
+    end
+    return true
+end
+
+-- Blocking is relaxed after too many calm-time blocks: storm evidence still
+-- counts, anything that might be the reader's own finger does not.
+function GhostGuard:isRelaxed(ts)
+    return self.relaxed_until_us ~= nil and ts < self.relaxed_until_us
+        and ts >= (self.relaxed_since_us or 0)
+end
+
+function GhostGuard:filterDecision(decision)
+    if decision then self.last_decision_us = decision.timestamp_us end
+    if not decision or not self:isRelaxed(decision.timestamp_us or 0) then return decision end
+    local kept = nil
+    for _, drop in ipairs(decision.drops or { decision }) do
+        if drop.storm then kept = kept or {}; kept[#kept + 1] = drop end
+    end
+    if not kept then return nil end
+    kept[1].drops = kept
+    return kept[1]
+end
+
+-- A contained KOReader parser fault turns blocking off (fail-open). Severe
+-- ghosting is exactly what provokes those faults, so come back after a pause.
+function GhostGuard:scheduleFaultRearm()
+    if self.fault_rearm_wall then return end -- same fault burst, already scheduled
+    local used = self.fault_rearms or 0
+    if self.mode ~= self.config.protect_mode or used >= (self.config.protect_fault_rearm_limit or 0) then return end
+    self.fault_rearms = used + 1
+    self.fault_since_wall = os.time()
+    self.fault_rearm_wall = self.fault_since_wall + (self.config.protect_fault_rearm_seconds or 10)
+end
+
+function GhostGuard:rearmAfterFault(wall_now)
+    if not self.fault_rearm_wall then return end
+    if wall_now < self.fault_rearm_wall and wall_now >= (self.fault_since_wall or 0) then return end
+    self.fault_rearm_wall, self.fault_since_wall = nil, nil
+    if self.protect_enabled or not self.protect_wrapper_installed or not self.observer then return end
+    self.protect_enabled = true
+    self.observer:setProtectEnabled(true)
+    self.wrapper_mode = "PROTECT"
+    self.last_recovered_error, self.last_error = self.last_error, nil
+    if self.session then
+        self.session:writeAction({ timestamp_us = wall_now * 1000000 }, "PROTECT_REARMED",
+            tostring(self.last_recovered_error))
+    end
+end
+
 function GhostGuard:onRawEvent(event)
     if not self.running or not self.observer_enabled or not self.observer then return end
     local wall_now = os.time()
     if self.last_safe_check_wall ~= wall_now then
         self.last_safe_check_wall = wall_now
         if self.storage:isSafeMode() then self:stop("external-safe-mode"); return end
+        self:rearmAfterFault(wall_now)
     end
     if not self.last_license_check_wall
         or wall_now - self.last_license_check_wall >= (self.config.license_recheck_seconds or 30) then
@@ -471,7 +597,7 @@ function GhostGuard:onRawEvent(event)
         return
     end
     if tonumber(event.type) == EV_SYN and tonumber(event.code) == SYN_REPORT then
-        self.pending_frame_decision = self.protect_enabled and decision_or_err or nil
+        self.pending_frame_decision = self.protect_enabled and self:filterDecision(decision_or_err) or nil
         -- Readiness already includes the minimum cumulative learning time in
         -- ProfileManager. Do not require another 180 seconds in the current
         -- session or a resumed learner will look like it has reset.
@@ -502,9 +628,10 @@ end
 function GhostGuard:applyProtectionDecision(input, decision)
     local ts = tonumber(decision.timestamp_us) or os.time() * 1000000
     self.protect_stats.blocked_frames = self.protect_stats.blocked_frames + 1
-    self.block_timestamps[#self.block_timestamps + 1] = ts
-    self:trimBlockTimestamps(ts)
-    if self.session then self.session:writeAction(decision, "DROP_GESTURE_FRAME", decision.reason) end
+    for _, drop in ipairs(decision.drops or { decision }) do
+        self.protect_stats.blocked_contacts = (self.protect_stats.blocked_contacts or 0) + 1
+        if self.session then self.session:writeAction(drop, "DROP_GHOST_CONTACT", drop.reason) end
+    end
 
     local quarantine = tonumber(decision.quarantine_seconds) or 0
     if quarantine > 0 and type(input.inhibitInputUntil) == "function" then
@@ -515,19 +642,30 @@ function GhostGuard:applyProtectionDecision(input, decision)
         if not ok then self.last_error = "quarantine failed: " .. tostring(err) end
     end
 
+    -- Block rate only says "this may be the reader's finger" at a rate a reader
+    -- could produce. During a storm it just measures how bad the panel is, and
+    -- giving up there would leave the device unusable when it needs help most.
+    if decision.storm then return end
+    self.block_timestamps[#self.block_timestamps + 1] = ts
+    self:trimBlockTimestamps(ts)
     local max_blocks = self.config.protect_max_blocks_per_minute
     if self:probationRemaining() > 0 then
         max_blocks = self.config.protect_probation_max_blocks_per_minute or max_blocks
     end
-    if #self.block_timestamps > max_blocks then
-        self.protect_enabled = false
-        if self.observer then self.observer:setProtectEnabled(false) end
-        self.protect_stats.circuit_breakers = self.protect_stats.circuit_breakers + 1
-        self.last_error = "Protect circuit breaker: too many blocked frames; fell back to Observe-Only"
-        if self.session then
-            self.session:writeAction(decision, "CIRCUIT_BREAKER", self.last_error)
-            self.session:flush()
-        end
+    if #self.block_timestamps > max_blocks then self:relaxBlocking(ts, decision) end
+end
+
+function GhostGuard:relaxBlocking(ts, decision)
+    local base = self.config.protect_relax_seconds or 15
+    -- Repeated trips back off further; ten quiet minutes reset the back-off.
+    local since = self.relaxed_until_us and ts - self.relaxed_until_us or math.huge
+    local seconds = (since >= 0 and since < 600000000) and (self.relax_seconds or base) * 2 or base
+    self.relax_seconds = math.min(seconds, self.config.protect_relax_max_seconds or 120)
+    self.relaxed_since_us, self.relaxed_until_us = ts, ts + self.relax_seconds * 1000000
+    self.block_timestamps = {}
+    self.protect_stats.circuit_breakers = self.protect_stats.circuit_breakers + 1
+    if self.session then
+        self.session:writeAction(decision, "CIRCUIT_BREAKER_RELAX", "seconds=" .. self.relax_seconds)
     end
 end
 
@@ -621,7 +759,12 @@ function GhostGuard:start(mode, reason)
     self.pending_frame_decision = nil
     self.quarantine_until_us = 0
     self.block_timestamps = {}
-    self.protect_stats = { blocked_frames = 0, quarantines = 0, circuit_breakers = 0, mt_guard_deferred = 0, mt_guard_errors = 0 }
+    self.muted_slots = {}
+    self.relaxed_since_us, self.relaxed_until_us, self.relax_seconds = nil, nil, nil
+    self.fault_rearms, self.fault_rearm_wall, self.fault_since_wall = 0, nil, nil
+    self.last_recovered_error = nil
+    self.protect_stats = { blocked_frames = 0, blocked_contacts = 0, quarantines = 0, circuit_breakers = 0, mt_guard_deferred = 0, mt_guard_errors = 0 }
+    self.observer:seedCurrentSlot(self.input and self.input.cur_slot)
     self.session_started_wall = os.time()
     self.last_safe_check_wall = nil
     self.last_license_check_wall = os.time()
@@ -697,6 +840,13 @@ function GhostGuard:stop(reason)
             probation_remaining = self:probationRemaining(),
             protect_candidates = stats.protect_candidates or 0,
             blocked_frames = self.protect_stats.blocked_frames or 0,
+            blocked_contacts = self.protect_stats.blocked_contacts or 0,
+            storms = stats.storms or 0,
+            stuck_contacts = stats.stuck_contacts or 0,
+            sync_losses = stats.sync_losses or 0,
+            fault_rearms = self.fault_rearms or 0,
+            log_lines_skipped = session.skipped_lines or 0,
+            last_recovered_error = self.last_recovered_error or "NONE",
             mt_guard_deferred = self.protect_stats.mt_guard_deferred or 0,
             mt_guard_errors = self.protect_stats.mt_guard_errors or 0,
             quarantines = self.protect_stats.quarantines or 0,
@@ -811,6 +961,12 @@ function GhostGuard:statusText()
     if self.last_error then lines[#lines + 1] = "Cảnh báo: " .. self.last_error end
     if self.observer then
         local s = self.observer:getStats()
+        if self.protect_enabled and (s.storms or 0) > 0 then
+            lines[#lines + 1] = string.format("Cơn loạn đã xử lý=%d | Chạm kẹt đã gỡ=%d", s.storms, s.stuck_contacts or 0)
+        end
+        if self.protect_enabled and self.last_decision_us and self:isRelaxed(self.last_decision_us) then
+            lines[#lines + 1] = "Đang tạm nới lỏng để tránh chặn nhầm; sẽ tự chặt lại."
+        end
         lines[#lines + 1] = string.format("Frames=%d | Ends=%d | Học=%d | Candidates=%d",
             s.frames or 0, s.ends or 0, s.calibration_samples or 0, s.candidates or 0)
     end

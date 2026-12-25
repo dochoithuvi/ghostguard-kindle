@@ -3,8 +3,8 @@
 -- version = "0.6.17"
 -- runtime_revision = "calibration-flow-v2"
 return {
-    version = "0.9.1-local-mtguard5",
-    runtime_revision = "mtguard1-adaptive-v3-approved-cover-nocloud",
+    version = "0.9.4-rc1",
+    runtime_revision = "mtguard5-adaptive-v3-heavy-ghost",
     default_mode = "OBSERVE_ONLY",
     calibration_mode = "CALIBRATION",
     protect_mode = "PROTECT_PROFILE",
@@ -106,6 +106,7 @@ return {
     calibration_min_total_contacts = 40,
     calibration_min_learning_seconds = 180,
     calibration_checkpoint_contacts = 5,
+    calibration_checkpoint_min_seconds = 10,
     calibration_input_watchdog_seconds = 30,
 
     protect_min_base_score = 4,
@@ -114,8 +115,35 @@ return {
     protect_burst_window_us = 1200000,
     protect_burst_count = 3,
     protect_quarantine_seconds = 0,
+    -- Counted only outside a storm; exceeding it relaxes blocking for a while
+    -- instead of switching protection off for the rest of the session.
     protect_max_blocks_per_minute = 24,
     protect_probation_max_blocks_per_minute = 8,
+    protect_relax_seconds = 15,
+    protect_relax_max_seconds = 120,
+    protect_fault_rearm_seconds = 10,
+    protect_fault_rearm_limit = 5,
+
+    -- Always let KOReader finish contacts it may already have turned into a hold.
+    protect_max_block_duration_us = 400000,
+    -- Finger-sized contacts need this many repeats at one spot within
+    -- protect_burst_window_us before they can be treated as a ghost.
+    protect_finger_repeat_count = 5,
+    protect_repeat_radius_px = 40,
+    -- Learned regions stop growing / stop being decisive past this share.
+    profile_max_coverage = 0.40,
+
+    -- Storm mode: more contacts than a hand can make, or sustained weak ones.
+    storm_starts_per_second = 10,
+    storm_weak_per_10s = 20,
+    storm_hold_us = 4000000,
+    stuck_contact_us = 8000000,
+
+    -- Session logs live on the same flash as the books; keep them bounded.
+    session_log_raw_events_in_protect = false,
+    session_log_lines_per_second = 12,
+    session_log_max_bytes = 1048576,
+    session_flush_seconds = 15,
 
     adaptive_profiles_enabled = true,
     adaptive_candidate_min_suspects = 8,
@@ -127,6 +155,7 @@ return {
     adaptive_cluster_radius_px = 96,
     adaptive_checkpoint_samples = 4,
     adaptive_checkpoint_seconds = 30,
+    adaptive_promotion_interval_seconds = 10,
     adaptive_promotion_min_cluster = 4,
     adaptive_promotion_min_confidence = 0.72,
     adaptive_promotion_min_age_seconds = 15,
@@ -141,7 +170,7 @@ return {
     adaptive_external_status_path = "/mnt/us/GhostGuard_Reports/ContinuousLearning_Status.txt",
     adaptive_external_changes_path = "/mnt/us/GhostGuard_Reports/ContinuousLearning_Changes.log",
     adaptive_external_profile_snapshot_path = "/mnt/us/GhostGuard_Reports/ActiveProfile_AutoLearned.txt",
-    adaptive_external_report_seconds = 5,
+    adaptive_external_report_seconds = 30,
     adaptive_fast_promotion_enabled = true,
     adaptive_fast_promotion_min_cluster = 3,
     adaptive_fast_promotion_min_confidence = 0.80,

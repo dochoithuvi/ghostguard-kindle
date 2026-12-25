@@ -33,11 +33,29 @@ local function csv(value)
     return s
 end
 
-local function write_line(handle, values, count)
+-- Per-file budget: a storm produces thousands of contacts a minute and every
+-- line is formatted and written on the UI thread.
+function Session:allow(kind)
+    if self.closed then return false end
+    local b = self.budget[kind]
+    if not b then b = { second = -1, lines = 0, bytes = 0 }; self.budget[kind] = b end
+    local now = os.time()
+    if b.second ~= now then b.second, b.lines = now, 0 end
+    if b.lines >= self.max_lines_per_second or b.bytes >= self.max_bytes then
+        self.skipped_lines = self.skipped_lines + 1
+        return false
+    end
+    b.lines = b.lines + 1
+    return true, b
+end
+
+local function write_line(handle, values, count, budget)
     local parts = {}
     local n = count or values.n or #values
     for i = 1, n do parts[i] = csv(values[i]) end
-    handle:write(table.concat(parts, ","), "\n")
+    local line = table.concat(parts, ",")
+    if budget then budget.bytes = budget.bytes + #line + 1 end
+    handle:write(line, "\n")
 end
 
 local function copy_file(source, target)
@@ -99,9 +117,15 @@ function Storage:writeAtomic(path, data)
     local tmp = path .. ".tmp"
     local f, err = io.open(tmp, "wb")
     if not f then return false, err end
-    f:write(data or "")
-    f:flush()
-    f:close()
+    -- On a full disk write/flush/close report failure without raising. Never let
+    -- a truncated temporary file replace a good profile.
+    local wrote, write_err = f:write(data or "")
+    local flushed, flush_err = f:flush()
+    local closed, close_err = f:close()
+    if not (wrote and flushed and closed) then
+        os.remove(tmp)
+        return false, write_err or flush_err or close_err or "write failed"
+    end
     local ok, rename_err = os.rename(tmp, path)
     if not ok then os.remove(tmp); return false, rename_err end
     return true
@@ -188,28 +212,44 @@ function Storage:openSession(session_id, metadata)
         calibration = calibration,
         metadata = metadata,
         closed = false,
+        budget = {},
+        skipped_lines = 0,
+        last_flush_wall = os.time(),
+        flush_seconds = tonumber(self.config.session_flush_seconds) or 15,
+        max_bytes = tonumber(self.config.session_log_max_bytes) or 1048576,
+        max_lines_per_second = tonumber(self.config.session_log_lines_per_second) or 12,
+        -- Calibration needs the raw stream for diagnosis; Protect does not.
+        raw_events = metadata.mode ~= self.config.protect_mode
+            or self.config.session_log_raw_events_in_protect == true,
+        raw_bytes = 0,
         summary_path = base .. "_SUMMARY.txt",
     }, Session)
 end
 
 function Session:writeEvent(ts, ev_type, code, value)
-    if not self.closed then write_line(self.events, {ts, ev_type, code, value}, 4) end
+    if self.closed or not self.raw_events then return end
+    if self.raw_bytes >= self.max_bytes * 4 then return end
+    self.raw_bytes = self.raw_bytes + 32
+    write_line(self.events, {ts, ev_type, code, value}, 4)
 end
 
 function Session:writeContact(ts, frame, slot, state, tracking_id, x, y, lifetime_us, touch_major, path_px, base_score, profile_score)
-    if not self.closed then
-        write_line(self.contacts, {ts, frame, slot, state, tracking_id, x, y, lifetime_us, touch_major, path_px, base_score, profile_score}, 12)
+    local ok, budget = self:allow("contacts")
+    if ok then
+        write_line(self.contacts, {ts, frame, slot, state, tracking_id, x, y, lifetime_us, touch_major, path_px, base_score, profile_score}, 12, budget)
     end
 end
 
 function Session:writeCandidate(ts, frame, slot, flag, tracking_id, x, y, detail)
-    if not self.closed then
-        write_line(self.candidates, {ts, frame, slot, flag, tracking_id, x, y, detail}, 8)
+    local ok, budget = self:allow("candidates")
+    if ok then
+        write_line(self.candidates, {ts, frame, slot, flag, tracking_id, x, y, detail}, 8, budget)
     end
 end
 
 function Session:writeAction(decision, action, detail)
-    if self.closed then return end
+    local ok, budget = self:allow("actions")
+    if not ok then return end
     write_line(self.actions, {
         decision and decision.timestamp_us or os.time() * 1000000,
         decision and decision.frame or -1,
@@ -222,11 +262,12 @@ function Session:writeAction(decision, action, detail)
         decision and decision.touch_major or nil,
         decision and decision.path_px or nil,
         detail or (decision and decision.reason) or "",
-    }, 11)
+    }, 11, budget)
 end
 
 function Session:writeCalibration(sample, accepted, detail)
-    if self.closed then return end
+    local ok, budget = self:allow("calibration")
+    if not ok then return end
     write_line(self.calibration, {
         sample and sample.timestamp_us or os.time() * 1000000,
         sample and sample.frame or -1,
@@ -239,12 +280,22 @@ function Session:writeCalibration(sample, accepted, detail)
         sample and sample.touch_major or nil,
         sample and sample.path_px or nil,
         detail or (sample and sample.reason) or "",
-    }, 11)
+    }, 11, budget)
 end
 
 function Session:flush()
     if self.closed then return end
     for _, handle in ipairs({self.events, self.contacts, self.candidates, self.actions, self.calibration}) do handle:flush() end
+end
+
+-- Periodic flush. Skipped while busy; a clock change just flushes early.
+function Session:flushThrottled(busy)
+    if self.closed or busy then return end
+    local now = os.time()
+    local since = now - self.last_flush_wall
+    if since >= 0 and since < self.flush_seconds then return end
+    self.last_flush_wall = now
+    self:flush()
 end
 
 function Session:paths()

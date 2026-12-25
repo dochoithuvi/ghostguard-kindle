@@ -204,6 +204,7 @@ end
 
 function ProfileManager:checkpoint()
     if not self.calibration then return false, "calibration not active" end
+    self.last_checkpoint_wall = os.time()
     local status = self:calibrationStatus()
     local clusters = {}
     for _, cluster in ipairs(self.calibration.clusters or {}) do
@@ -234,6 +235,12 @@ function ProfileManager:addContact(sample)
     self.calibration.total_contacts = self.calibration.total_contacts + 1
     local checkpoint_every = math.max(1, tonumber(self.config.calibration_checkpoint_contacts) or 5)
     local should_checkpoint = (self.calibration.total_contacts % checkpoint_every) == 0
+    -- Saving is synchronous flash I/O; a storm completes many contacts a second.
+    local since_checkpoint = os.time() - (self.last_checkpoint_wall or 0)
+    if since_checkpoint >= 0
+        and since_checkpoint < (self.config.calibration_checkpoint_min_seconds or 0) then
+        should_checkpoint = false
+    end
     if not sample or not sample.learnable then
         if should_checkpoint then self:checkpoint() end
         return false, "not learnable"
@@ -445,6 +452,36 @@ function ProfileManager:reset()
     return true
 end
 
+-- Share of the screen (0..1) inside the match area of these clusters.
+function ProfileManager:coverage(clusters)
+    if self.screen_width <= 0 or self.screen_height <= 0 then return 0 end
+    local px, py = self.config.calibration_profile_padding_x, self.config.calibration_profile_padding_y
+    local cols, rows, hit = 24, 32, 0
+    for c = 1, cols do
+        local x = (c - 0.5) * self.screen_width / cols
+        for r = 1, rows do
+            local y = (r - 0.5) * self.screen_height / rows
+            for _, k in ipairs(clusters) do
+                -- A cluster that never had an axis matches all along that axis.
+                if (k.x_min ~= nil and x >= k.x_min - px and x <= k.x_max + px)
+                    and (k.y_min == nil or (y >= k.y_min - py and y <= k.y_max + py)) then
+                    hit = hit + 1
+                    break
+                end
+            end
+        end
+    end
+    return hit / (cols * rows)
+end
+
+function ProfileManager:regionsTrusted()
+    if self._coverage_of ~= self.approved then
+        self._coverage_of = self.approved
+        self._coverage = self:coverage(self.approved.clusters or {})
+    end
+    return self._coverage <= (self.config.profile_max_coverage or 1)
+end
+
 function ProfileManager:match(x, y)
     if not self:hasApproved() then return nil end
     -- BASELINE means learning completed without a proven ghost location.
@@ -476,6 +513,7 @@ function ProfileManager:match(x, y)
                 index = index,
                 confidence = cluster.confidence or 0,
                 count = cluster.count or 0,
+                trusted = self:regionsTrusted(),
             }
         end
     end
