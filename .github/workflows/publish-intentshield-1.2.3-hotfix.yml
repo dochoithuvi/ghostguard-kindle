@@ -1,0 +1,68 @@
+name: Publish IntentShield 1.2.3 installer hotfix
+on:
+  push:
+    branches: ['hotfix/intentshield-1.2.3-latest']
+    paths:
+      - '.github/workflows/publish-intentshield-1.2.3-hotfix.yml'
+      - 'packages/intentshield/hotfix/1.2.3/**'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: publish-intentshield-1.2.3-hotfix
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Verify installer and stage assets
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y busybox
+          python3 - <<'PY'
+          import pathlib, subprocess, zipfile, hashlib, json, tempfile, base64, io
+          p=pathlib.Path('packages/intentshield/hotfix/1.2.3/DCPRO_IntentShield_OneClick_Install.sh')
+          old=pathlib.Path('packages/intentshield/releases/1.2.3/DCPRO_IntentShield_OneClick_Install.sh')
+          mark=b'\n__DCPRO_PAYLOAD_BELOW__\n'
+          h,payload=p.read_bytes().split(mark,1)
+          oh,op=old.read_bytes().split(mark,1)
+          assert base64.b64decode(payload)==base64.b64decode(op)
+          assert zipfile.ZipFile(io.BytesIO(base64.b64decode(payload))).testzip() is None
+          assert b'n.show_tabs.kindle=true' not in h
+          assert b'requires ZenOS 4.3.2 for fresh' not in h
+          assert b'install_kindle_library\n' in h
+          subprocess.run(['sh','-n'],input=h,check=True)
+          subprocess.run(['busybox','sh','-n'],input=h,check=True)
+          func=h.split(b'parse_release(){',1)[1].split(b'\nzen_version(){',1)[0]
+          with tempfile.TemporaryDirectory() as td:
+              d=pathlib.Path(td)
+              (d/'parser.sh').write_bytes(b'parse_release(){'+func+b'\nparse_release "$1" "$2"\n')
+              meta={'tag_name':'v4.4.1','draft':False,'prerelease':False,'body':'quoted "test" and newline\n','assets':[{'name':'zenos.koplugin.zip','digest':'sha256:'+'a'*64,'browser_download_url':'https://github.com/xZenLabs/zen-os/releases/download/v4.4.1/zenos.koplugin.zip'}]}
+              for value,indent,kind,valid in [(meta,None,'zen',True),(meta,2,'zen',True),({**meta,'prerelease':True},None,'zen',False),({**meta,'assets':meta['assets']*2},None,'zen',False),({**meta,'tag_name':'v2026.07.1'},None,'ko',True)]:
+                  (d/'meta.json').write_text(json.dumps(value,indent=indent))
+                  r=subprocess.run(['busybox','sh',str(d/'parser.sh'),str(d/'meta.json'),kind],capture_output=True)
+                  assert (r.returncode==0)==valid, (r.returncode,r.stdout,r.stderr)
+                  if valid: assert r.stdout.decode().splitlines()[0]==value['tag_name']
+              (d/'meta.json').write_text('{broken')
+              assert subprocess.run(['busybox','sh',str(d/'parser.sh'),str(d/'meta.json'),'zen']).returncode!=0
+          out=pathlib.Path('hotfix-dist');out.mkdir()
+          sh=out/p.name;sh.write_bytes(p.read_bytes())
+          readme=out/'README.md'
+          readme.write_text('# IntentShield 1.2.3 installer hotfix.1\n\nInstaller-only pre-release based on 1.2.3 Stable. Latest ZenOS stable discovery with verified SHA256 and fallback to 4.4.1 when API transport fails. Fresh KOReader installation through KPM is checked against latest stable. Kindle Library extension is retained but no longer pinned. Existing user settings and signed OTA payload are preserved. Physical Kindle testing pending. Back up settings, exit KOReader, enable Wi-Fi, then run SH via root SH Integration. No signed OTA assets are replaced.\n')
+          archive=out/'DCPRO_IntentShield_1.2.3_Hotfix1_OneClick.zip'
+          with zipfile.ZipFile(archive,'w',zipfile.ZIP_DEFLATED) as z:
+              z.write(sh,sh.name);z.write(readme,readme.name)
+          with zipfile.ZipFile(archive) as z:
+              assert z.testzip() is None and z.read(sh.name)==sh.read_bytes()
+          (out/'SHA256SUMS').write_text(''.join(hashlib.sha256(f.read_bytes()).hexdigest()+'  '+f.name+'\n' for f in (sh,archive,readme)))
+          print('PASS: shell syntax, embedded payload, parser regression, archive')
+          PY
+      - name: Publish separate non-latest prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          cd hotfix-dist
+          gh release create intentshield-v1.2.3-hotfix.1 DCPRO_IntentShield_OneClick_Install.sh DCPRO_IntentShield_1.2.3_Hotfix1_OneClick.zip SHA256SUMS README.md --target "$GITHUB_SHA" --title "DCPRO IntentShield 1.2.3 — Installer Hotfix 1" --notes-file README.md --prerelease --latest=false
+          gh release view intentshield-v1.2.3-hotfix.1 --json tagName,isDraft,isPrerelease,url,assets
