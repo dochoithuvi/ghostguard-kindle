@@ -14,9 +14,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-      - name: Install Lua runtimes and BusyBox
-        run: sudo apt-get update -qq && sudo apt-get install -y lua5.4 luajit busybox
-      - name: Verify plugin, touch recovery, OTA update and production signature
+      - name: Install LuaJIT and BusyBox
+        run: sudo apt-get update -qq && sudo apt-get install -y luajit busybox
+      - name: Verify installer, unchanged plugin, OTA update and production signature
         run: python3 packages/intentshield/releases/1.2.4/verify_release.py
       - name: Run the whole installer in a fake Kindle
         run: python3 scripts/test_intentshield_installer.py packages/intentshield/releases/1.2.4/DCPRO_IntentShield_OneClick_Install.sh "$RUNNER_TEMP/fixtures"
