@@ -1,0 +1,30 @@
+name: Publish IntentShield 1.2.4 Stable
+on:
+  push:
+    branches: [main]
+    paths: ['packages/intentshield/releases/1.2.4/**', '.github/workflows/publish-intentshield-1.2.4.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: publish-intentshield-1.2.4
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Install Lua runtimes and BusyBox
+        run: sudo apt-get update -qq && sudo apt-get install -y lua5.4 luajit busybox
+      - name: Verify plugin, touch recovery, OTA update and production signature
+        run: python3 packages/intentshield/releases/1.2.4/verify_release.py
+      - name: Run the whole installer in a fake Kindle
+        run: python3 scripts/test_intentshield_installer.py packages/intentshield/releases/1.2.4/DCPRO_IntentShield_OneClick_Install.sh "$RUNNER_TEMP/fixtures"
+      - name: Publish Stable and signed OTA feed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          cd packages/intentshield/releases/1.2.4
+          gh release create intentshield-v1.2.4 DCPRO_IntentShield_OneClick_Install.sh DCPRO_IntentShield_1.2.4_Stable_OneClick.zip IntentShield_UPDATE.manifest IntentShield_UPDATE.sig IntentShield_UPDATE.zip SHA256SUMS README.md --target "$GITHUB_SHA" --title "DCPRO IntentShield™ 1.2.4 Stable — Installer Compatibility" --notes-file README.md --latest
+          gh release view intentshield-v1.2.4 --json tagName,isDraft,isPrerelease,url,assets
