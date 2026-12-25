@@ -30,7 +30,7 @@ line(){
     return 0
 }
 line 1 'DCPRO IntentShield'
-line 2 '1.2.3 Stable - Latest Hotfix'
+line 2 '1.2.3 Stable - Hotfix 2'
 # KOReader v2026.07.1 Kindle serial code mapping (positions 4-6).
 model_from_code(){
     case "$1" in
@@ -328,23 +328,30 @@ apply_guards(){
     fi
     echo "PASS: GestureGuard and TouchMenuGuard; backups $GD"
 }
-# Official HTTPS downloads, with retry and alternate client. Never disable TLS checks.
+# Release metadata decides which hash is trusted, so it is read with curl only: curl
+# validates certificates, some BusyBox wget builds do not. Never disable TLS checks.
 fetch_official(){
     fo_url="$1"; fo_out="$2"; fo_limit="$3"; fo_accept="$4"
+    command -v curl >/dev/null 2>&1 || return 1
     rm -f "$fo_out.part"
-    if command -v curl >/dev/null 2>&1; then
-        if run_busy "$fo_out.part" curl -fLSs --proto '=https' --proto-redir '=https' --connect-timeout 20 --max-time "$fo_limit" --retry 2 --retry-delay 2 -A 'DCPRO-IntentShield/1.2.3' -H "Accept: $fo_accept" "$fo_url" -o "$fo_out.part"; then
-            if [ -s "$fo_out.part" ]; then mv "$fo_out.part" "$fo_out"; return $?; fi
-        fi
-        echo "WARN: curl failed: $fo_url; trying wget"
+    if run_busy "$fo_out.part" curl -fLSs --proto '=https' --proto-redir '=https' --connect-timeout 20 --max-time "$fo_limit" --retry 2 --retry-delay 2 -A 'DCPRO-IntentShield/1.2.3' -H "Accept: $fo_accept" "$fo_url" -o "$fo_out.part" && [ -s "$fo_out.part" ]; then
+        mv "$fo_out.part" "$fo_out"; return $?
     fi
+    echo "WARN: curl failed: $fo_url"
     rm -f "$fo_out.part"
+    return 1
+}
+sha_ok(){ printf '%s  %s\n' "$2" "$1" | sha256sum -c -; }
+# Archives are accepted only with an already trusted SHA256, so wget is a safe second try.
+fetch_archive(){
+    fa_url="$1"; fa_out="$2"; fa_limit="$3"; fa_sha="$4"
+    if fetch_official "$fa_url" "$fa_out" "$fa_limit" application/octet-stream && sha_ok "$fa_out" "$fa_sha"; then return 0; fi
+    rm -f "$fa_out"
     if command -v wget >/dev/null 2>&1; then
-        if run_busy "$fo_out.part" wget -T 30 -O "$fo_out.part" "$fo_url"; then
-            if [ -s "$fo_out.part" ]; then mv "$fo_out.part" "$fo_out"; return $?; fi
-        fi
+        echo "WARN: trying wget: $fa_url"
+        if run_busy "$fa_out" wget -T 30 -O "$fa_out" "$fa_url" && sha_ok "$fa_out" "$fa_sha"; then return 0; fi
     fi
-    rm -f "$fo_out.part"
+    rm -f "$fa_out"
     return 1
 }
 # Structural JSON reader; reject ambiguous tags, assets, hashes and nonstable releases.
@@ -406,22 +413,18 @@ ko_not_older(){
 zen_version(){
     awk 'BEGIN {n=0} /^[[:space:]]*version[[:space:]]*=[[:space:]]*"[0-9]+\.[0-9]+\.[0-9]+",?[[:space:]]*$/ {v=$0; sub(/^[^"]*"/,"",v); sub(/".*/,"",v); n++} END {if(n!=1) exit 1; print v}' "$1/_meta.lua"
 }
-check_zen_capabilities(){
-    z="$1"
-    [ -f "$z/main.lua" ] && [ -f "$z/config/defaults.lua" ] && [ -f "$z/fonts/readerly/Readerly_R-Regular.ttf" ] && [ -f "$z/icons/settings_lightning_bolt.svg" ] && [ -f "$z/modules/menu/app_launcher/plugin_scan.lua" ] && grep -Fq '__menu_submenu' "$z/modules/menu/app_launcher/plugin_scan.lua"
-}
 KO_VERSION=$(head -n 1 "$KR/git-rev" 2>/dev/null) || fail "KOReader git-rev missing"
 version_at_least "$KO_VERSION" 2026 3 || fail "ZenOS requires KOReader 2026.03 or newer"
 echo "Actual KOReader version: $KO_VERSION"
+# KPM may package a KOReader release later than GitHub. 2026.03+ is what is required
+# (checked above), so an older KPM build is reported, never a reason to abort.
 if [ "$FRESH_KO" -eq 1 ]; then
-    if fetch_official https://api.github.com/repos/koreader/koreader/releases/latest "$T/ko-release.json" 90 application/vnd.github+json; then
-        KO_LATEST=$(parse_release "$T/ko-release.json" ko) || fail 'KOReader stable metadata invalid'
+    if fetch_official https://api.github.com/repos/koreader/koreader/releases/latest "$T/ko-release.json" 90 application/vnd.github+json && KO_LATEST=$(parse_release "$T/ko-release.json" ko); then
+        echo "KOReader latest stable: $KO_LATEST; installed: $KO_VERSION"
+        ko_not_older "$KO_VERSION" "$KO_LATEST" || echo 'WARN: KPM KOReader is not the latest stable; supported, update later from KOReader'
     else
-        KO_LATEST=v2026.07.1
-        echo "WARN: KOReader latest API unavailable; checking against known stable $KO_LATEST (2026-12-06)"
+        echo 'WARN: KOReader latest stable could not be checked'
     fi
-    echo "KOReader required stable: $KO_LATEST; installed: $KO_VERSION"
-    ko_not_older "$KO_VERSION" "$KO_LATEST" || fail 'KPM KOReader outdated; update using official KOReader'
 fi
 stage 5 'Checking KOReader stability guards'
 apply_guards
@@ -432,55 +435,67 @@ P="$KR/plugins"
 [ ! -d "$P/simpleui.koplugin" ] || fail "Disable legacy SimpleUI before continuing"
 if [ ! -d "$P/zenos.koplugin" ]; then
     API=https://api.github.com/repos/xZenLabs/zen-os/releases/latest
-    if fetch_official "$API" "$T/zen-release.json" 90 application/vnd.github+json; then
-        parse_release "$T/zen-release.json" zen > "$T/zen-release.txt" || fail 'ZenOS metadata invalid / SHA256 unavailable'
+    if fetch_official "$API" "$T/zen-release.json" 90 application/vnd.github+json && parse_release "$T/zen-release.json" zen > "$T/zen-release.txt"; then
         ZTAG=$(sed -n '1p' "$T/zen-release.txt"); ZSHA=$(sed -n '2p' "$T/zen-release.txt"); URL=$(sed -n '3p' "$T/zen-release.txt")
     else
-        ZTAG=v4.4.1
-        ZSHA=4862a84158fe7fd7e75c67070e5b5258151d8f82ac4ffa84e853d5abd61f0483
-        URL=https://github.com/xZenLabs/zen-os/releases/download/v4.4.1/zenos.koplugin.zip
-        echo 'WARN: ZenOS latest API unavailable; fallback to release metadata from 2026-12-06 (not a live latest check)'
-        line 7 'ZenOS API fallback: 4.4.1'
+        ZTAG=v4.4.2
+        ZSHA=a1977c2df40ab3e9e783ced36da465dbe25c9f48a2f7438d22a9ced41a615320
+        URL=https://github.com/xZenLabs/zen-os/releases/download/v4.4.2/zenos.koplugin.zip
+        echo 'WARN: ZenOS latest metadata unavailable or invalid; using pinned stable 4.4.2 (2026-12-25)'
+        line 7 'ZenOS pinned version: 4.4.2'
     fi
     version_at_least "$ZTAG" 4 3 || fail 'ZenOS stable release below 4.3'
     echo "Selected ZenOS stable: $ZTAG"
-    fetch_official "$URL" "$T/zen.zip" 900 application/octet-stream || fail 'ZenOS download; check Wi-Fi / GitHub'
+    fetch_archive "$URL" "$T/zen.zip" 900 "$ZSHA" || fail 'ZenOS download / checksum; check Wi-Fi'
     stage 7 'Verifying / installing ZenOS'
-    printf '%s  %s\n' "$ZSHA" "$T/zen.zip" | sha256sum -c - || fail 'ZenOS checksum'
     run_busy '' unzip -q "$T/zen.zip" -d "$T/zen" || fail "ZenOS extraction"
     Z="$T/zen/zenos.koplugin"
     [ -f "$Z/main.lua" ] && [ -f "$Z/config/defaults.lua" ] && lua_check "$Z/main.lua" && lua_check "$Z/config/defaults.lua" || fail 'ZenOS core invalid; existing files not replaced'
     ZVER=$(zen_version "$Z") || fail 'ZenOS _meta version missing'
     [ "v$ZVER" = "$ZTAG" ] || fail 'ZenOS version differs from release tag'
     D="$Z/config/defaults.lua"
-    customize_zen_defaults(){
-    check_zen_capabilities "$Z" && [ -f "$Z/icons/zenfm.svg" ] || return 1
-    # Exact old default schema only. Do not silently write partial settings on future schemas.
-    for anchor in 'local library_font_default = FontLanguage.supportsBundledFonts()' '    and LibraryFontPath.BUNDLED_DEFAULT or "default"' '    navbar = {' '            "books", "authors", "series", "languages", "home", "continue", "favorites",' '    library_font = {' '        font_face = library_font_default,' '        font_size = 18,'; do unique "$D" "$anchor" || return 1; done
-    if grep -Fq 'custom_tabs =' "$D"; then return 1; fi
-    echo "Verified ZenOS $ZVER and Navbar schema"
-    # Fresh-install defaults only; no modifications to existing user preferences.
-    awk '
-      /local library_font_default = FontLanguage.supportsBundledFonts\(\)/ {print "local library_font_default = FontLanguage.supportsBundledFonts()"; getline; print "    and \"fonts/readerly/Readerly_R-Regular.ttf\" or \"default\""; next}
-      /^    navbar = \{/ {n=1; print; print "        custom_tabs = {{id = \"ct_1\", type = \"plugin\", label = \"DCPRO IntentShield™\", plugin_title = \"DCPRO IntentShield™\", icon = \"settings_lightning_bolt\", plugin = {key = \"dcprointentgate\", method = \"__menu_submenu\"}}, {id = \"ct_2\", type = \"plugin\", label = \"ZenFM\", plugin_title = \"ZenFM\", icon = \"zenfm\", plugin = {key = \"zenfm\", method = \"__menu_submenu\"}}},"; print "        next_custom_id = 2,"; next}
-      n && /show_tabs = \{/ {print; print "            ct_1 = true,"; print "            ct_2 = true,"; next}
-      n && /^( +)(continue|favorites|authors|series) = true,/ {sub(/true/,"false"); print; next}
-      n && /"books", "authors", "series", "languages", "home", "continue", "favorites",/ {print "            \"books\", \"home\", \"ct_1\", \"ct_2\","; next}
-      n && /^    \},/ {n=0}
-      {print}
-    ' "$Z/config/defaults.lua" > "$Z/config/defaults.lua.dcpro" || return 1
-    grep -Fq 'key = "dcprointentgate"' "$Z/config/defaults.lua.dcpro" || return 1
-    grep -Fq 'fonts/readerly/Readerly_R-Regular.ttf' "$Z/config/defaults.lua.dcpro" || return 1
-    grep -Fq '"books", "home", "ct_1", "ct_2",' "$Z/config/defaults.lua.dcpro" || return 1
-    lua_check "$Z/config/defaults.lua.dcpro" || return 1
-    mv "$Z/config/defaults.lua.dcpro" "$Z/config/defaults.lua" || return 1
+    # Fresh-install defaults only; existing user preferences are never touched. Font and
+    # Navbar are independent, so an upstream change to one does not lose the other.
+    commit_defaults(){ lua_check "$D.dcpro" && mv "$D.dcpro" "$D"; }
+    customize_zen_font(){
+        [ -f "$Z/fonts/readerly/Readerly_R-Regular.ttf" ] || return 1
+        for anchor in 'local library_font_default = FontLanguage.supportsBundledFonts()' '    and LibraryFontPath.BUNDLED_DEFAULT or "default"' '        font_face = library_font_default,'; do unique "$D" "$anchor" || return 1; done
+        awk '$0=="    and LibraryFontPath.BUNDLED_DEFAULT or \"default\"" {print "    and \"fonts/readerly/Readerly_R-Regular.ttf\" or \"default\""; next} {print}' "$D" > "$D.dcpro" || return 1
+        commit_defaults
     }
-    if customize_zen_defaults; then
-        echo 'PASS: IntentShield / ZenFM fresh Navbar; Kindle Library left to discovery'
+    customize_zen_navbar(){
+        for file in icons/settings_lightning_bolt.svg icons/zenfm.svg modules/menu/app_launcher/plugin_scan.lua; do [ -f "$Z/$file" ] || return 1; done
+        grep -Fq '__menu_submenu' "$Z/modules/menu/app_launcher/plugin_scan.lua" || return 1
+        unique "$D" '    navbar = {' || return 1
+        if grep -Fq 'custom_tabs =' "$D"; then return 1; fi
+        # Keep the upstream tab order (4.4.2 replaced Continue/Favorites with Search),
+        # drop the library sub-tabs and append IntentShield and ZenFM (seven tabs at most).
+        awk '
+          function finish_order(   parts,count,i,kept,out){
+            count=split(order,parts,"\"")
+            for(i=2;i<=count;i+=2) if(parts[i]!~/^(authors|series|languages|continue|favorites)$/ && kept<5) {out=out "\"" parts[i] "\", "; kept++}
+            if(!kept) exit 1
+            print "            " out "\"ct_1\", \"ct_2\","; print "        },"
+            collecting=0; orders++
+          }
+          collecting {if($0~/^        \},$/) finish_order(); else if($0~/^            "[a-z_]+"(, "[a-z_]+")*,?$/) order=order $0; else exit 1; next}
+          $0=="    navbar = {" {nav=1; print; print "        custom_tabs = {{id = \"ct_1\", type = \"plugin\", label = \"DCPRO IntentShield™\", plugin_title = \"DCPRO IntentShield™\", icon = \"settings_lightning_bolt\", plugin = {key = \"dcprointentgate\", method = \"__menu_submenu\"}}, {id = \"ct_2\", type = \"plugin\", label = \"ZenFM\", plugin_title = \"ZenFM\", icon = \"zenfm\", plugin = {key = \"zenfm\", method = \"__menu_submenu\"}}},"; print "        next_custom_id = 2,"; next}
+          nav && /^        show_tabs = \{$/ {print; print "            ct_1 = true,"; print "            ct_2 = true,"; shows++; next}
+          nav && /^        tab_order = \{$/ {print; collecting=1; next}
+          nav && /^            (continue|favorites|authors|series) = true,$/ {sub(/true/,"false"); print; next}
+          nav && /^    \},$/ {nav=0}
+          {print}
+          END {if(collecting || shows!=1 || orders!=1) exit 1}
+        ' "$D" > "$D.dcpro" || return 1
+        commit_defaults
+    }
+    if customize_zen_font; then echo 'PASS: Readerly default font'; else echo 'WARN: ZenOS font schema changed; upstream font retained'; fi
+    if customize_zen_navbar; then
+        echo "PASS: IntentShield / ZenFM on fresh ZenOS $ZVER Navbar"
     else
-        rm -f "$D.dcpro"
-        echo 'WARN: ZenOS defaults schema changed; upstream defaults retained, configure IntentShield / ZenFM manually'
+        echo 'WARN: ZenOS Navbar schema changed; upstream tabs retained, add IntentShield / ZenFM in Zen Settings'
     fi
+    rm -f "$D.dcpro"
     mv "$Z" "$P/zenos.koplugin" || fail "ZenOS install"
     DCPRO_FRESH_ZEN=1
     Z="$P/zenos.koplugin"
@@ -488,7 +503,7 @@ else
     Z="$P/zenos.koplugin"
     ZVER=$(zen_version "$Z") || fail 'Existing ZenOS version unknown'
     version_at_least "$ZVER" 4 3 || fail 'Existing ZenOS below 4.3; upgrade using upstream before retry'
-    check_zen_capabilities "$Z" || fail 'Existing ZenOS capability mismatch; not overwritten'
+    [ -f "$Z/main.lua" ] && [ -f "$Z/config/defaults.lua" ] || fail 'Existing ZenOS incomplete; not overwritten'
     echo "Existing ZenOS $ZVER preserved; configure Navbar/font through Zen Settings if desired"
 fi
 # ZenFM addon: pinned upstream bundle, no daemon startup; no modification of IntentShield.
@@ -500,10 +515,8 @@ install_zenfm(){
         echo 'SKIP: existing ZenFM retained (including settings).'
     else
         [ ! -e "$ZF" ] || fail 'Unexpected ZenFM path'
-        command -v curl >/dev/null 2>&1 || fail 'ZenFM download requires curl'
         mkdir "$T/zenfm"
-        run_busy "$T/zenfm.zip" curl -fLSs --connect-timeout 20 --max-time 300 'https://github.com/xZenLabs/zen-fm/releases/download/v1.2.2/ZenFM-koreader-ereader-1.2.2.zip' -o "$T/zenfm.zip" || fail 'ZenFM download; check Wi-Fi'
-        printf '%s  %s\n' '9e3add7810da6dacda1dc4b448872073060d7297a5e6a1a00332f72e67305bdd' "$T/zenfm.zip" | sha256sum -c - || fail 'ZenFM SHA256 mismatch'
+        fetch_archive https://github.com/xZenLabs/zen-fm/releases/download/v1.2.2/ZenFM-koreader-ereader-1.2.2.zip "$T/zenfm.zip" 300 9e3add7810da6dacda1dc4b448872073060d7297a5e6a1a00332f72e67305bdd || fail 'ZenFM download / checksum; check Wi-Fi'
         unzip -q "$T/zenfm.zip" -d "$T/zenfm" || fail 'ZenFM extraction'
         F="$T/zenfm/zenfm.koplugin"
         for file in main.lua _meta.lua zenfm_daemon.lua zenfm_settings.lua backend/zenfm-hf backend/zenfm-sf supervisor.sh LICENSE; do [ -f "$F/$file" ] || fail "ZenFM missing $file"; done
@@ -666,7 +679,10 @@ else
 fi
 chmod +x "$TOOLS/IntentShield_UPDATE.tool" || fail 'Update tool permissions'
 line 7 'Installing / checking ZenFM' 
-install_zenfm
+# IntentShield is already installed and verified here. ZenFM and Kindle Library are
+# optional: run each in a subshell so its failure is reported without failing the install.
+ADDONS_MISSING=''
+if (install_zenfm); then :; else ADDONS_MISSING='ZenFM'; echo 'WARN: ZenFM not installed; continuing'; fi
 install_kindle_library(){
     KVL="$P/kindle.koplugin"
     [ ! -L "$KVL" ] || fail 'Unexpected Kindle Library symlink'
@@ -675,10 +691,8 @@ install_kindle_library(){
         echo 'SKIP: existing Kindle Library preserved'; return 0
     fi
     [ ! -e "$KVL" ] || fail 'Unexpected Kindle Library path'
-    command -v curl >/dev/null 2>&1 || fail 'Kindle Library requires curl'
     mkdir "$T/kindle-library"
-    run_busy "$T/kindle-library.zip" curl -fLSs --proto '=https' --proto-redir '=https' --connect-timeout 20 --max-time 300 'https://github.com/kaikozlov/kindle.koplugin/releases/download/v0.0.11/kindle-koplugin-armv7.zip' -o "$T/kindle-library.zip" || fail 'Kindle Library download'
-    printf '%s  %s\n' 'fbbda29e0d46a54ab9d3d8ddf9b606f02341ef789f45bd3463bcda05d853b330' "$T/kindle-library.zip" | sha256sum -c - || fail 'Kindle Library SHA256 mismatch'
+    fetch_archive https://github.com/kaikozlov/kindle.koplugin/releases/download/v0.0.11/kindle-koplugin-armv7.zip "$T/kindle-library.zip" 300 fbbda29e0d46a54ab9d3d8ddf9b606f02341ef789f45bd3463bcda05d853b330 || fail 'Kindle Library download / checksum'
     unzip -q "$T/kindle-library.zip" -d "$T/kindle-library" || fail 'Kindle Library extraction'
     K="$T/kindle-library/kindle.koplugin"
     for file in main.lua _meta.lua; do [ -f "$K/$file" ] || fail "Kindle Library missing $file"; done
@@ -688,7 +702,7 @@ install_kindle_library(){
     echo 'PASS: Kindle Virtual Library v0.0.11 official archive verified and installed'
 }
 line 7 'Installing Kindle Virtual Library'
-install_kindle_library
+if (install_kindle_library); then :; else ADDONS_MISSING="${ADDONS_MISSING:+$ADDONS_MISSING, }Kindle Library"; echo 'WARN: Kindle Library not installed; continuing'; fi
 line 7 'Pinning ZenFM'
 pin_zenfm
 BOOT_STATUS='Auto Boot: off'
@@ -798,7 +812,11 @@ finish_install(){
         return 0
     fi
     configure_auto_shield
-    if remove_running_installer "$0"; then
+    if [ -n "$ADDONS_MISSING" ]; then
+        echo "WARN: optional add-ons missing: $ADDONS_MISSING; installer kept, run it again on Wi-Fi."
+        line 9 'Installer kept: run again for add-ons'
+        line 10 "Missing: $ADDONS_MISSING"
+    elif remove_running_installer "$0"; then
         line 9 'Installer removed.'
     else
         echo 'WARN: installer not removed (not a regular SH in documents, or deletion failed).'
