@@ -95,7 +95,8 @@ def main():
             require(sums.get(n) == sha(assets[n]), f"release SHA256SUMS mismatch: {n}")
         manifest = assets["IntentShield_UPDATE.manifest"].decode("ascii")
         m = re.fullmatch(r"DCPRO-UPDATE-1\nsequence=([1-9][0-9]{0,8})\nversion=([0-9]+\.[0-9]+\.[0-9]+)\nsha256=([a-f0-9]{64})\nbytes=([0-9]+)\n", manifest)
-        require(m and m[2] == version_text and m[3] == sha(assets["IntentShield_UPDATE.zip"]) and int(m[4]) == len(assets["IntentShield_UPDATE.zip"]), "invalid OTA manifest")
+        # An installer-only release (1.2.4) keeps the last signed plugin, never a newer one.
+        require(m and [int(x) for x in m[2].split(".")] <= version and m[3] == sha(assets["IntentShield_UPDATE.zip"]) and int(m[4]) == len(assets["IntentShield_UPDATE.zip"]), "invalid OTA manifest")
         seq = m[1]
         sh = assets[SH]
         subprocess.run(["sh", "-n", str(tmp / SH)], check=True)
